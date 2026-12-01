@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use advisor_core::{HealthCheck, Secret};
 use advisor_embed::{HttpEmbedder, HttpEmbedderConfig};
-use advisor_market_data::{PgPriceRepository, PostgresConfig};
+use advisor_market_data::{PgPool, PgPriceRepository, PostgresConfig, connect_lazy};
 use advisor_news_rag::{QdrantConfig, QdrantNewsRepository};
+use advisor_portfolio::PgHoldingsRepository;
 use advisor_tools::{
-    CurrentDateTool, PriceHistoryTool, SearchNewsConfig, SearchNewsTool, ToolRegistry,
+    CurrentDateTool, HoldingsTool, PriceHistoryTool, SearchNewsConfig, SearchNewsTool, ToolRegistry,
 };
 use advisor_warden::{PromptWarden, WardenConfig};
 
@@ -28,24 +29,36 @@ where
 {
     let mut registry = ToolRegistry::new();
     let mut health_checks: Vec<Arc<dyn HealthCheck>> = Vec::new();
-    let mut postgres: Option<Arc<PgPriceRepository>> = None;
+    // One connection pool for every tool that reads the trading database.
+    let mut pool: Option<PgPool> = None;
 
     for tool in &settings.tools.enabled {
         match tool {
             ToolKind::CurrentDate => registry.register(CurrentDateTool),
             ToolKind::PriceHistory => {
-                // Created once, even if several tools use it later.
-                let repository = match &postgres {
-                    Some(repository) => repository.clone(),
-                    None => {
-                        let repository =
-                            Arc::new(build_postgres(settings, &get_key, "get_price_history")?);
-                        health_checks.push(repository.clone());
-                        postgres = Some(repository.clone());
-                        repository
-                    }
-                };
+                let pool = shared_pool(&mut pool, settings, &get_key, "price_history")?;
+                let repository = Arc::new(PgPriceRepository::from_pool(pool));
+                health_checks.push(repository.clone());
                 registry.register(PriceHistoryTool::new(repository));
+            }
+            ToolKind::Holdings => {
+                let portfolio = settings
+                    .portfolio
+                    .as_ref()
+                    .ok_or(ConfigError::MissingSection {
+                        section: "portfolio",
+                        needed_by: "holdings",
+                    })?;
+                let pool = shared_pool(&mut pool, settings, &get_key, "holdings")?;
+                let repository = Arc::new(PgHoldingsRepository::new(pool, portfolio.user_id));
+                // Its own check: the portfolio tables need their own GRANT.
+                health_checks.push(repository.clone());
+                registry.register(HoldingsTool::new(
+                    repository,
+                    portfolio.user_id,
+                    portfolio.recent_portfolios,
+                    portfolio.target_weight_unit,
+                ));
             }
             ToolKind::SearchNews => {
                 let embedder = Arc::new(build_embedder(settings)?);
@@ -126,11 +139,30 @@ where
     })
 }
 
+/// The shared pool, created by the first tool that needs it. Lazy: it connects
+/// on first use, so the health checks are what reveal a wrong password or host.
+fn shared_pool<F>(
+    pool: &mut Option<PgPool>,
+    settings: &Settings,
+    get_key: &F,
+    needed_by: &'static str,
+) -> Result<PgPool, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(pool) = pool {
+        return Ok(pool.clone());
+    }
+    let created = build_postgres(settings, get_key, needed_by)?;
+    *pool = Some(created.clone());
+    Ok(created)
+}
+
 fn build_postgres<F>(
     settings: &Settings,
     get_key: &F,
     needed_by: &'static str,
-) -> Result<PgPriceRepository, ConfigError>
+) -> Result<PgPool, ConfigError>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -144,7 +176,7 @@ where
             })?;
     let password = required(get_key, "POSTGRES_PASSWORD")?;
 
-    Ok(PgPriceRepository::new(&PostgresConfig {
+    Ok(connect_lazy(&PostgresConfig {
         host: postgres.host.clone(),
         port: postgres.port,
         database: postgres.database.clone(),
@@ -284,6 +316,43 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, ConfigError::Missing("POSTGRES_PASSWORD")));
+    }
+
+    #[tokio::test]
+    async fn price_and_holdings_share_one_pool_with_two_checks() {
+        let mut text = settings_text(r#""price_history", "holdings""#, true);
+        text.push_str(
+            "[portfolio]\nuser_id = 1\nrecent_portfolios = 8\ntarget_weight_unit = \"percent\"\n",
+        );
+        let settings = Settings::from_toml_str(&text, Path::new("test.toml")).unwrap();
+
+        let built = build_tools(&settings, |key| {
+            (key == "POSTGRES_PASSWORD").then(|| "secret".to_string())
+        })
+        .unwrap();
+        assert_eq!(names(&built), vec!["get_holdings", "get_price_history"]);
+        let services: Vec<&str> = built
+            .health_checks
+            .iter()
+            .map(|c| c.service_name())
+            .collect();
+        assert_eq!(services, vec!["postgres", "portfolios"]);
+    }
+
+    #[tokio::test]
+    async fn holdings_without_portfolio_section_is_reported() {
+        let err = build_tools(&settings(r#""holdings""#, true), |_| {
+            Some("secret".to_string())
+        })
+        .err()
+        .unwrap();
+        assert!(matches!(
+            err,
+            ConfigError::MissingSection {
+                section: "portfolio",
+                needed_by: "holdings"
+            }
+        ));
     }
 
     #[test]

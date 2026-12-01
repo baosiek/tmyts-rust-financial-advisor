@@ -11,6 +11,7 @@ advisor-llm.workspace = true
 advisor-market-data.workspace = true
 advisor-news-rag.workspace = true
 advisor-warden.workspace = true
+advisor-portfolio.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true

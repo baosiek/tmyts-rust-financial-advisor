@@ -59,7 +59,18 @@ and cite your sources. You never tell the user to buy or sell a specific securit
 
 [tools]
 # Tools the agent may call. Remove a name to switch a tool off.
-enabled = ["current_date", "price_history", "search_news"]
+enabled = ["current_date", "price_history", "search_news", "holdings"]
+
+[portfolio]
+# Whose portfolios the holdings tool reads. Fixed here until the API has
+# logged-in users; the model can never choose another user.
+# It reads portfolios, portfolio_transactions (executed by the broker) and
+# portfolio_allocations (targets); see sql/advisor_portfolio_grants.sql.
+user_id = 1
+# Portfolios are weekly; the tool lists this many recent ones besides the one shown.
+recent_portfolios = 8
+# How portfolio_allocations.weight_pct is stored: "percent" (12.5) or "fraction" (0.125).
+target_weight_unit = "percent"
 
 [startup]
 # How long each service (e.g. Postgres) may take to answer its health check.

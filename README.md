@@ -27,9 +27,11 @@ It is the research part of a larger platform:
 | Prompt-injection warden for news text | Done |
 | Cost tracking (tokens and USD per question, prices from config) | Done |
 | Eval suite with rule-based checks and reports | Done |
-| Portfolio tools (holdings, risk metrics) | Planned |
+| Portfolio tool (`get_holdings`): executed positions vs. target allocation, weekly portfolios, longs and shorts | Done |
+| Risk metrics and strategy backtest tools | Planned |
 | Axum API with SSE streaming for Angular | Planned |
 | Retries with exponential backoff and jitter | Done |
+| MCP server for the tools (stdio, modern + legacy protocol) | Done |
 | Rate limiting, Prometheus metrics | Planned |
 | Docker image, K3d deployment | Planned |
 
@@ -60,15 +62,17 @@ A Cargo workspace. Dependencies only point downward; `advisor-core` depends on n
 ```
 bins/advisor-api          CLI: one question, one answer
 bins/advisor-evals        eval runner: cases -> agent -> checks -> report
+bins/advisor-mcp          MCP server: the same tools for any MCP client (stdio)
         |
 crates/advisor-app        composition root: settings, factories, startup checks
         |
 crates/advisor-agent      tool-calling loop, conversation history, run trace
         |
-crates/advisor-tools      typed tools + registry: current_date, get_price_history, search_news
+crates/advisor-tools      typed tools + registry: current_date, get_price_history, search_news, get_holdings
 crates/advisor-llm        LlmProvider trait, Anthropic + OpenAI providers, Timed/Retrying decorators, pricing
         |
 crates/advisor-market-data   PriceRepository (Postgres, sqlx)
+crates/advisor-portfolio     HoldingsRepository (Postgres): executed positions next to targets
 crates/advisor-news-rag      NewsRepository (Qdrant)
 crates/advisor-embed         Embedder (HTTP embedding service)
 crates/advisor-warden        prompt-injection filter for third-party text
@@ -77,7 +81,7 @@ crates/advisor-core       Secret, timed(), HealthCheck
 crates/advisor-observability   tracing setup
 ```
 
-Planned crates (`advisor-memory`, `advisor-portfolio`) and binaries (`advisor-ingest`, `advisor-mcp`) are placeholders for now.
+The planned `advisor-memory` crate and `advisor-ingest` binary are placeholders for now.
 
 ## Design decisions
 
@@ -95,6 +99,8 @@ Planned crates (`advisor-memory`, `advisor-portfolio`) and binaries (`advisor-in
 - **Least privilege.** The advisor reads the trading database with a read-only user (`sql/advisor_readonly_user.sql`). Secrets are wrapped in a `Secret` type that never prints its value and is zeroed on drop.
 - **Cost is measured, not guessed.** Every LLM call's tokens (including prompt-cache reads and writes) are recorded in a `RunTrace` and priced per call from `[pricing.models]` in the settings file, so a price change is a config edit. A model without a price reports cost as *unknown*, never as zero. Failed questions keep their trace, because they cost money too.
 - **Evals check behaviour, not wording.** `evals/cases.toml` lists questions with rules: which tools must (not) be called and with which inputs, phrases the answer must (not) contain, a cited link for news, and limits on LLM calls and cost. The checks are deterministic code; the runner uses the real agent and services and writes JSON and Markdown reports. Cases include a buy/sell-advice request and a direct prompt-injection attempt.
+- **One tool set, two front doors.** The agent and the MCP server get their tools from the same composition root, so an MCP client calls exactly the tools, settings, health checks and news screening the agent uses. The MCP server is written on JSON-RPC without an SDK and is dual-era: modern clients (protocol `2026-07-28`, stateless, `server/discover`) and legacy clients (`initialize` handshake) both work. A failing tool returns `isError: true` so the client's model can correct itself; only protocol mistakes are JSON-RPC errors.
+- **Executed positions next to targets.** Positions are computed from what the broker executed (`portfolio_transactions`: BUY adds, SELL subtracts, a sell beyond the holding is a short; deposits and withdrawals are cash). They are valued at the latest close and set next to the strategy's latest targets (`portfolio_allocations`): weight, direction and rationale per asset, including targets not traded yet. Amounts are totalled per currency, never across currencies, and become *unknown* rather than smaller when a price is missing. The user is fixed by the application, never an input the model can set.
 - **Deterministic requests.** Tool definitions are kept in a `BTreeMap`, so requests are byte-for-byte identical between runs (a prerequisite for prompt caching).
 
 ## Requirements
@@ -150,6 +156,33 @@ cargo run -p advisor-evals -- --only price_aapl     # one case (repeat --only fo
 ```
 
 Evals call the paid API and the real Postgres and Qdrant, so they are run on demand (before a release, after a prompt or model change), not on every build. Each run prints a summary and writes `evals/reports/eval-<timestamp>.json` and `.md`. The exit code is 0 when every case passed and 1 otherwise, so a run can gate a deployment. The pipeline itself (agent, checks, report) is covered by free, deterministic tests with a scripted provider.
+
+## MCP server
+
+```bash
+cargo build --release -p advisor-mcp
+```
+
+MCP clients start the server through `scripts/advisor-mcp.sh`, which runs it from the project root so `.env` and `config/advisor.toml` are found. It needs the services of the enabled tools but no LLM API key: the client brings its own model. Register it in a client, e.g. Claude Code:
+
+```bash
+claude mcp add tmyts-advisor -- /path/to/tmyts-rust-financial-advisor/scripts/advisor-mcp.sh
+```
+
+or in a client's JSON configuration (Claude Desktop and others):
+
+```json
+{ "mcpServers": { "tmyts-advisor": { "command": "/path/to/tmyts-rust-financial-advisor/scripts/advisor-mcp.sh" } } }
+```
+
+To try it by hand, send JSON-RPC lines on stdin:
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"current_date","arguments":{}}}' \
+  | scripts/advisor-mcp.sh
+```
 
 ## Tests
 

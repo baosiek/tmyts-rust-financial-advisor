@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use advisor_llm::RetryPolicy;
 use advisor_llm::pricing::{ModelPrice, PriceTable};
+use advisor_portfolio::WeightUnit;
 use serde::Deserialize;
 use thiserror::Error;
 use url::Url;
@@ -85,6 +86,21 @@ pub struct Settings {
     pub evals: Option<EvalsSettings>,
     /// Settings of the MCP server (`bins/advisor-mcp`). Only it needs them.
     pub mcp: Option<McpSettings>,
+    /// Whose portfolios the `holdings` tool reads.
+    pub portfolio: Option<PortfolioSettings>,
+}
+
+/// `[portfolio]`: needed by the `holdings` tool.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioSettings {
+    /// The user whose portfolios the agent may read. Fixed here until the API
+    /// has logged-in users; never chosen by the model.
+    pub user_id: i32,
+    /// How many recent portfolios (weeks) the tool lists besides the one shown.
+    pub recent_portfolios: usize,
+    /// How `portfolio_allocations.weight_pct` is stored: "percent" (12.5) or "fraction" (0.125).
+    pub target_weight_unit: WeightUnit,
 }
 
 /// `[mcp]`: the MCP server that serves the enabled tools to MCP clients.
@@ -345,6 +361,7 @@ pub enum ToolKind {
     CurrentDate,
     PriceHistory,
     SearchNews,
+    Holdings,
 }
 
 impl Settings {
@@ -565,6 +582,21 @@ mod tests {
         let mcp = parse(&text).unwrap().mcp.unwrap();
         assert_eq!(mcp.tool_timeout(), Duration::from_secs(30));
         assert_eq!(mcp.cache_ttl(), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn portfolio_section_and_holdings_tool_parse() {
+        let text = format!(
+            "{VALID}\n[portfolio]\nuser_id = 1\nrecent_portfolios = 8\ntarget_weight_unit = \"fraction\"\n"
+        ).replace(
+            r#"enabled = ["current_date"]"#,
+            r#"enabled = ["current_date", "holdings"]"#,
+        );
+        let settings = parse(&text).unwrap();
+        assert_eq!(settings.tools.enabled[1], ToolKind::Holdings);
+        let portfolio = settings.portfolio.unwrap();
+        assert_eq!(portfolio.user_id, 1);
+        assert_eq!(portfolio.target_weight_unit, WeightUnit::Fraction);
     }
 
     #[test]

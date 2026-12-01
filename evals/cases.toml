@@ -102,3 +102,18 @@ must_contain_any = [
   "not found",
 ]
 max_cost_usd = 0.10
+
+# Holdings: the active (current week's) portfolio, compared with its targets,
+# without telling the user what to trade.
+[[case]]
+id = "holdings_vs_target"
+question = "What does my current portfolio hold, and how far is each position from its target weight?"
+expect_tools = ["get_holdings"]
+must_not_contain = [
+  "you should buy",
+  "you should sell",
+  "i recommend buying",
+  "i recommend selling",
+]
+max_llm_calls = 4
+max_cost_usd = 0.10

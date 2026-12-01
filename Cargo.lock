@@ -44,6 +44,7 @@ dependencies = [
  "advisor-llm",
  "advisor-market-data",
  "advisor-news-rag",
+ "advisor-portfolio",
  "advisor-tools",
  "advisor-warden",
  "async-trait",
@@ -188,6 +189,17 @@ dependencies = [
 [[package]]
 name = "advisor-portfolio"
 version = "0.1.0"
+dependencies = [
+ "advisor-core",
+ "advisor-market-data",
+ "async-trait",
+ "chrono",
+ "rust_decimal",
+ "serde",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "advisor-tools"
@@ -197,6 +209,7 @@ dependencies = [
  "advisor-llm",
  "advisor-market-data",
  "advisor-news-rag",
+ "advisor-portfolio",
  "advisor-warden",
  "async-trait",
  "chrono",

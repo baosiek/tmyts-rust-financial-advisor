@@ -12,22 +12,31 @@ pub struct PgPriceRepository {
     pool: PgPool,
 }
 
+/// Creates a connection pool. Lazy: nothing connects until the first query, so
+/// startup does not fail here; the health checks connect. One pool is shared by
+/// every repository that reads the trading database.
+pub fn connect_lazy(config: &PostgresConfig) -> PgPool {
+    let options = PgConnectOptions::new()
+        .host(&config.host)
+        .port(config.port)
+        .database(&config.database)
+        .username(&config.username)
+        .password(config.password.expose());
+
+    PgPoolOptions::new()
+        .max_connections(config.max_connections)
+        .acquire_timeout(config.acquire_timeout)
+        .connect_lazy_with(options)
+}
+
 impl PgPriceRepository {
-    /// Creates the connection pool. Lazy: nothing connects until the first
-    /// query, so startup does not fail here; the health check connects.
+    /// With its own pool.
     pub fn new(config: &PostgresConfig) -> Self {
-        let options = PgConnectOptions::new()
-            .host(&config.host)
-            .port(config.port)
-            .database(&config.database)
-            .username(&config.username)
-            .password(config.password.expose());
+        Self::from_pool(connect_lazy(config))
+    }
 
-        let pool = PgPoolOptions::new()
-            .max_connections(config.max_connections)
-            .acquire_timeout(config.acquire_timeout)
-            .connect_lazy_with(options);
-
+    /// On a pool shared with other repositories.
+    pub fn from_pool(pool: PgPool) -> Self {
         Self { pool }
     }
 }
